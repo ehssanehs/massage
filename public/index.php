@@ -12,7 +12,7 @@ $route = $_GET['r'] ?? (Tenant::current() === null ? 'home' : 'dashboard');
 
 function toast(string $msg): void { $_SESSION['toast']=$msg; }
 function money($n): string { return Jalali::fa(number_format((float)$n, 0)) . ' ریال'; }
-function status_badge(?string $s): string { $map=['active'=>'success','vip'=>'warning','new'=>'info','inactive'=>'secondary','at_risk'=>'danger','lost'=>'dark','pending'=>'warning','confirmed'=>'info','completed'=>'success','cancelled'=>'danger','no_show'=>'dark','paid'=>'success','partial'=>'warning','unpaid'=>'danger','arrived'=>'primary','in_progress'=>'info','draft'=>'secondary','scheduled'=>'info','sent'=>'success','expired'=>'dark','contacted'=>'info','not_answered'=>'dark','interested'=>'warning','booked'=>'success','refused'=>'danger','requested_later'=>'secondary']; return '<span class="badge text-bg-'.($map[$s]??'secondary').'">'.e(t($s ?? '', $s ?? '')).'</span>'; }
+function status_badge(?string $s): string { $map=['active'=>'success','vip'=>'warning','new'=>'info','inactive'=>'secondary','at_risk'=>'danger','lost'=>'dark','pending'=>'warning','confirmed'=>'info','completed'=>'success','cancelled'=>'danger','no_show'=>'dark','paid'=>'success','partial'=>'warning','unpaid'=>'danger','arrived'=>'primary','in_progress'=>'info','draft'=>'secondary','scheduled'=>'info','sent'=>'success','expired'=>'dark','contacted'=>'info','not_answered'=>'dark','sms'=>'primary','telegram'=>'info','interested'=>'warning','booked'=>'success','refused'=>'danger','requested_later'=>'secondary']; return '<span class="badge text-bg-'.($map[$s]??'secondary').'">'.e(t($s ?? '', $s ?? '')).'</span>'; }
 function module_perm(string $module, string $action='view'): string { return $module . '.' . ($action==='manage'?'manage':$action); }
 
 function field_value(string $type, mixed $value): string { if(str_contains($type,'date') && $value) return Jalali::toJalali((string)$value); return (string)($value ?? ''); }
@@ -448,9 +448,9 @@ function followup_is_open(array $row): bool {
     return $row['status'] === 'pending' || ($row['status'] === 'requested_later' && empty($row['contacted_at']));
 }
 /** Statuses that mean "a result was recorded" (the row leaves the active list). */
-const FOLLOWUP_RESULT_STATUSES = ['contacted', 'not_answered', 'interested', 'booked', 'refused', 'requested_later'];
+const FOLLOWUP_RESULT_STATUSES = ['contacted', 'not_answered', 'interested', 'booked', 'refused', 'requested_later', 'sms', 'telegram'];
 /** Every status an already-recorded follow-up may be corrected to. */
-const FOLLOWUP_EDIT_STATUSES = ['pending', 'contacted', 'not_answered', 'interested', 'booked', 'requested_later', 'refused'];
+const FOLLOWUP_EDIT_STATUSES = ['pending', 'contacted', 'not_answered', 'interested', 'booked', 'requested_later', 'refused', 'sms', 'telegram'];
 
 /**
  * Record the result of an open follow-up. Shared by the follow-up list and the
@@ -620,6 +620,8 @@ function render_followup_matrix(): string {
         'booked' => ['رزرو شد', 'success'],
         'requested_later' => ['تماس بعداً', 'secondary'],
         'refused' => ['رد کرد', 'danger'],
+        'sms' => ['پیامک', 'primary'],
+        'telegram' => ['تلگرام', 'info'],
     ];
     $priorityMeta = ['high' => ['بالا', 'danger'], 'normal' => ['عادی', 'info'], 'low' => ['پایین', 'secondary']];
     $canManage = Auth::can('followups.manage');
@@ -698,6 +700,8 @@ function render_followup_matrix(): string {
                 <select name="status" id="<?=e($formId)?>-status" class="form-select form-select-sm fu-status-select mb-1">
                   <option value="contacted">تماس گرفته شد</option>
                   <option value="not_answered">پاسخ نداد</option>
+                  <option value="sms">پیامک فرستادم</option>
+                  <option value="telegram">تلگرام فرستادم</option>
                   <option value="interested">علاقه‌مند</option>
                   <option value="booked" class="text-success">رزرو شد ✓</option>
                   <option value="requested_later">تماس بعداً</option>
@@ -715,7 +719,7 @@ function render_followup_matrix(): string {
                 <input type="hidden" name="matrix_action" value="edit">
                 <label class="form-label small mb-1" for="<?=e($formId)?>-edit-status">وضعیت</label>
                 <select name="status" id="<?=e($formId)?>-edit-status" class="form-select form-select-sm mb-1" required>
-                  <?php foreach (['pending'=>'در انتظار','contacted'=>'تماس گرفته شد','not_answered'=>'پاسخ نداد','interested'=>'علاقه‌مند','booked'=>'رزرو شد','requested_later'=>'تماس بعداً','refused'=>'رد کرد'] as $value=>$statusLabel): ?>
+                  <?php foreach (['pending'=>'در انتظار','contacted'=>'تماس گرفته شد','not_answered'=>'پاسخ نداد','interested'=>'علاقه‌مند','booked'=>'رزرو شد','requested_later'=>'تماس بعداً','refused'=>'رد کرد','sms'=>'پیامک','telegram'=>'تلگرام'] as $value=>$statusLabel): ?>
                   <option value="<?=e($value)?>" <?=(string)$f['status']===$value?'selected':''?>><?=e($statusLabel)?></option>
                   <?php endforeach; ?>
                 </select>
@@ -821,7 +825,7 @@ function customer_profile_extra(int $id): string {
             $fuStatuses[$fr['id']] = $fr;
         }
     }
-    $fuStatusLabels = ['pending'=>'در انتظار تماس','contacted'=>'تماس گرفته شد','not_answered'=>'پاسخ نداد','interested'=>'علاقه‌مند','booked'=>'رزرو شد','refused'=>'رد کرد','requested_later'=>'تماس بعداً'];
+    $fuStatusLabels = ['pending'=>'در انتظار تماس','contacted'=>'تماس گرفته شد','not_answered'=>'پاسخ نداد','interested'=>'علاقه‌مند','booked'=>'رزرو شد','refused'=>'رد کرد','requested_later'=>'تماس بعداً','sms'=>'پیامک','telegram'=>'تلگرام'];
     $creditBalance = Credit::balance($id);
     $creditHistory = Credit::history($id, 20);
     $creditKinds = ['earn' => 'کسب اعتبار', 'spend' => 'مصرف', 'adjust' => 'اصلاح دستی', 'refund' => 'برگشت'];
@@ -1299,6 +1303,8 @@ if($route==='followups'){
             'پاسخ نداد'=>"f.status='not_answered'",
             'علاقه‌مند'=>"f.status='interested'",
             'رزرو شد'=>"f.status='booked'",
+            'پیامک'=>"f.status='sms'",
+            'تلگرام'=>"f.status='telegram'",
             'رد کرد'=>"f.status='refused'",
             'تماس بعداً'=>"f.status='requested_later' AND f.contacted_at IS NOT NULL"
         ];
@@ -1462,6 +1468,8 @@ if($route==='followups'){
                   <select name="status" class="form-select form-select-sm fu-status-select" style="min-width:130px;width:auto">
                     <option value="contacted">تماس گرفته شد</option>
                     <option value="not_answered">پاسخ نداد</option>
+                    <option value="sms">پیامک فرستادم</option>
+                    <option value="telegram">تلگرام فرستادم</option>
                     <option value="interested">علاقه‌مند</option>
                     <option value="booked" class="text-success">رزرو شد ✓</option>
                     <option value="requested_later">تماس بعداً</option>
@@ -1484,7 +1492,7 @@ if($route==='followups'){
                     <?=View::csrf()?><input type="hidden" name="id" value="<?=$r['id']?>"><input type="hidden" name="edit_result" value="1">
                     <label class="form-label small" for="fu-status-<?=$r['id']?>">وضعیت</label>
                     <select name="status" id="fu-status-<?=$r['id']?>" class="form-select form-select-sm mb-2" required>
-                      <?php foreach(['pending'=>'در انتظار','contacted'=>'تماس گرفته شد','not_answered'=>'پاسخ نداد','interested'=>'علاقه‌مند','booked'=>'رزرو شد','requested_later'=>'تماس بعداً','refused'=>'رد کرد'] as $value=>$label): ?>
+                      <?php foreach(['pending'=>'در انتظار','contacted'=>'تماس گرفته شد','not_answered'=>'پاسخ نداد','interested'=>'علاقه‌مند','booked'=>'رزرو شد','requested_later'=>'تماس بعداً','refused'=>'رد کرد','sms'=>'پیامک','telegram'=>'تلگرام'] as $value=>$label): ?>
                       <option value="<?=e($value)?>" <?=$r['status']===$value?'selected':''?>><?=e($label)?></option>
                       <?php endforeach; ?>
                     </select>

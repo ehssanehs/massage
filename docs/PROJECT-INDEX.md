@@ -111,6 +111,13 @@ branches, roles, users, settings, customers, services, therapists, appointments,
 - `BackupService::create()` اول `mysqldump` را با فلگ‌های سازگار با کاربر محدود اجرا می‌کند؛ اگر شکست بخورد یا کلاینت موجود نباشد، با PDO (`SHOW CREATE TABLE` + INSERTهای ۵۰۰تایی) دامپ می‌کند. `BackupService::lastMethod()` می‌گوید کدام روش موفق شد.
 - پیام خطا هر دو علت را با هم نشان می‌دهد؛ دیگر «mysqldump با خطا پایان یافت» بدون جزئیات وجود ندارد.
 
+## وضعیت‌های پیگیری
+
+`pending` (در انتظار)، `contacted` (تماس گرفته شد)، `not_answered` (پاسخ نداد)، `sms` (پیامک فرستادم)، `telegram` (تلگرام فرستادم)، `interested`، `booked`، `requested_later`، `refused`.
+
+- منبع حقیقت `FOLLOWUP_RESULT_STATUSES` / `FOLLOWUP_EDIT_STATUSES` در `public/index.php` است؛ هر وضعیت جدید باید در هر دو، در `$statusMeta`، در `status_badge()`، در `config/lang/fa.php` و در منوهای سه‌گانهٔ (ماتریس ثبت، ماتریس ویرایش، لیست مرکز پیگیری) اضافه شود.
+- `sms` و `telegram` مثل تماس، `contacted_at` را پر می‌کنند و پیگیری را از فهرست فعال خارج می‌کنند؛ در فیلتر «انجام‌شده» دو گروه جدا دارند.
+
 ## قراردادهای مهم (برای توسعه آینده)
 - هر فرم POST با CSRF (`View::csrf` / `Security::verifyCsrf`).
 - خروجی‌ها با `e()`؛ تاریخ ورودی کاربر جلالی است، ذخیره میلادی (`Jalali::toGregorian` در normalize_post).
