@@ -83,7 +83,7 @@ test('contacted requested_later stays in done only and exposes the edit form', (
     const res = route({ r: 'followups', filter: 'done', fixtures: { followups: { status: 'requested_later' } } });
     assert.match(res.body, /name="edit_result" value="1"/);
     assert.match(res.body, /<option value="requested_later" selected>/);
-    const active = route({ r: 'followups', filter: 'active' });
+    const active = route({ r: 'followups', filter: 'active', fixtures: { followups: { status: 'pending', contacted_at: null } } });
     const activeGroups = active.queries.filter(q => q.sql.includes('FROM followups f JOIN customers'));
     assert.ok(activeGroups.every(q => !q.sql.includes("f.status IN ('pending','requested_later')")), 'contacted requested_later must not count as active');
 });
@@ -166,4 +166,41 @@ test('non-booked POST without days creates nothing extra', () => {
     assert.equal(res.writes.filter(w => w.operation === 'update' && w.table === 'followups').length, 1);
     const newFu = res.writes.filter(w => w.table === 'followups' && w.operation === 'insert');
     assert.strictEqual(newFu.length, 0);
+});
+
+test('contact can be logged as a message (SMS or Telegram), not only a call', () => {
+    // Both new outcomes are offered wherever a result is recorded.
+    const active = route({ r: 'followups', filter: 'active', fixtures: { followups: { status: 'pending', contacted_at: null } } });
+    assert.match(active.body, /<option value="sms">/, 'SMS is offered on an open follow-up');
+    assert.match(active.body, /<option value="telegram">/, 'Telegram is offered on an open follow-up');
+
+    const done = route({ r: 'followups', filter: 'done', fixtures: { followups: { status: 'booked' } } });
+    assert.match(done.body, /'sms'=>'پیامک'|value="sms"/, 'the edit dropdown also carries SMS');
+
+    // And they are accepted, i.e. they are in the server-side allowlist.
+    for (const status of ['sms', 'telegram']) {
+        const res = route(
+            { r: 'followups', fixtures: { followups: { status: 'pending', contacted_at: null } } },
+            { id: '1', status, result: 'پیام فرستادم' },
+        );
+        assert.ok([200, 302].includes(res.status), `${status} is accepted`);
+        const update = (res.writes || []).find(w => w.table === 'followups' && w.operation === 'update');
+        assert.ok(update, `${status} writes the follow-up`);
+        assert.equal(update.data.status, status);
+    }
+
+    // Anything outside the list is still refused.
+    const bad = route(
+        { r: 'followups', fixtures: { followups: { status: 'pending', contacted_at: null } } },
+        { id: '1', status: 'carrier_pigeon' },
+    );
+    const badUpdate = (bad.writes || []).find(w => w.table === 'followups' && w.operation === 'update');
+    assert.equal(badUpdate, undefined, 'an unknown status is not stored');
+});
+
+test('the finished list groups SMS and Telegram outcomes', () => {
+    const res = route({ r: 'followups', filter: 'done', fixtures: { followups: { status: 'sms' } } });
+    assert.match(res.body, /filter=done/);
+    assert.match(res.body, /پیامک/);
+    assert.match(res.body, /تلگرام/);
 });
