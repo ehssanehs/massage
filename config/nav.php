@@ -16,6 +16,7 @@ return [
  ['route'=>'packages','label'=>'پکیج‌ها','icon'=>'bi-box-seam','perm'=>'packages.view'],
  ['route'=>'inventory','label'=>'انبار','icon'=>'bi-archive','perm'=>'inventory.view'],
  ['route'=>'campaigns','label'=>'کمپین‌ها','icon'=>'bi-megaphone','perm'=>'campaigns.view'],
+ ['route'=>'sms','label'=>'پیامک','icon'=>'bi-chat-dots','perm'=>'campaigns.view'],
  ['route'=>'reports','label'=>'گزارش‌ها','icon'=>'bi-bar-chart','perm'=>'reports.view'],
  ['route'=>'users','label'=>'کاربران و نقش‌ها','icon'=>'bi-shield-lock','perm'=>'users.manage'],
  ['route'=>'audit','label'=>'ممیزی','icon'=>'bi-journal-check','perm'=>'audit.view'],

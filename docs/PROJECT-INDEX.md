@@ -118,6 +118,19 @@ branches, roles, users, settings, customers, services, therapists, appointments,
 - منبع حقیقت `FOLLOWUP_RESULT_STATUSES` / `FOLLOWUP_EDIT_STATUSES` در `public/index.php` است؛ هر وضعیت جدید باید در هر دو، در `$statusMeta`، در `status_badge()`، در `config/lang/fa.php` و در منوهای سه‌گانهٔ (ماتریس ثبت، ماتریس ویرایش، لیست مرکز پیگیری) اضافه شود.
 - `sms` و `telegram` مثل تماس، `contacted_at` را پر می‌کنند و پیگیری را از فهرست فعال خارج می‌کنند؛ در فیلتر «انجام‌شده» دو گروه جدا دارند.
 
+## پیامک (پنل پیامک و API)
+
+- سرویس: `app/Services/Sms.php` — یک نقطهٔ ورود (`Sms::send`) روی دو ارائه‌دهنده: **کاوه‌نگار** و **ملی‌پیامک**. کلید API و خط فرستنده از «تنظیمات» خوانده می‌شوند، نه از کد.
+- بدون کلید/خط یا وقتی «ارسال پیامک فعال باشد» خاموش است، `Sms::configured()` منفی است و هیچ پیامکی ارسال نمی‌شود؛ خطاها در `sms_log` ثبت می‌شوند و **هرگز** خطای پیامک، ثبت نوبت یا تأیید آن را نمی‌شکند.
+- هر ارسال در `sms_log` (شماره، متن، ارائه‌دهنده، وضعیت، خطا، `trigger_name`، کاربر، مشتری) ذخیره می‌شود.
+- **دستی:** `?r=sms` — چند شماره (کاما/خط جدید)، حداکثر ۵۰ شماره در هر ارسال، شمارهٔ نامعتبر شمرده می‌شود نه ارسال، صفحهٔ لاگ ۱۰۰ مورد آخر. مجوز: `campaigns.view` برای دیدن، `campaigns.manage` برای ارسال.
+- **اتوماتیک:** ثبت نوبت آنلاین (`booking`)، تأیید نوبت توسط پرسنل (`confirm`)، یادآوری نوبت فردا در `bin/console schedule:run` (`reminder:<appointment id>`؛ هر نوبت یک بار در روز).
+- کلید تنظیمات: `sms_enabled`, `sms_provider`, `sms_api_key`, `sms_sender`, `sms_on_booking`, `sms_on_confirm`, `sms_on_reminder`, `sms_tpl_booking|confirm|reminder`.
+- جای‌نگهدارهای متن: `{name}` `{service}` `{date}` `{time}` `{ref}` `{center}`.
+- برای ملی‌پیامک کلید به شکل `username:password` ذخیره می‌شود.
+- مسیرهای عمومی نوبت‌دهی بخش انتخاب‌شده ندارند؛ ارسال پیامکشان داخل `Tenant::runAs()` انجام می‌شود تا تنظیمات و لاگ در دیتابیس همان بخش بنشیند.
+- ارائه‌دهندهٔ `fake` فقط با `SMS_ALLOW_TEST_PROVIDER=1` در فهرست تنظیمات دیده می‌شود و برای تست است.
+
 ## خدمات اضافهٔ جلسه
 
 - جدول `session_addons` (نوع خدمت، مدت، مبلغ) به هر جلسه وصل است؛ `massage_sessions.addons_total` جمع آن‌ها را نگه می‌دارد.

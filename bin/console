@@ -155,8 +155,9 @@ try {
     } elseif ($cmd === 'schedule:run') {
         each_tenant(function (): void {
             $n = FollowUpService::generateDueFromLastSessions();
+            $reminders = \App\Services\Sms::sendAppointmentReminders();
             $low = DB::select('SELECT * FROM inventory_items WHERE quantity <= minimum_quantity AND status="active"');
-            echo "  Follow-ups generated: $n; Low stock items: " . count($low) . "\n";
+            echo "  Follow-ups generated: $n; SMS reminders: $reminders; Low stock items: " . count($low) . "\n";
         });
     } elseif ($cmd === 'backup:check') {
         if (count($positional) > 0) throw new InvalidArgumentException('این دستور فایل SQL را وارد یا بررسی نمی‌کند؛ آن را بدون آرگومان روی دیتابیس آزمایشیِ بازیابی‌شده اجرا کنید.');
