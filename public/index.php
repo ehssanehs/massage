@@ -773,6 +773,91 @@ function render_followup_matrix(): string {
 
 function render_pager(string $module, int $page, int $pages, ?string $q, array $filters = []): string { if($pages<=1) return ''; $mk=function(int $p) use ($module,$q,$filters){ $params=$filters; if($q!==null&&$q!=='')$params['q']=$q; if($p>1)$params['page']=$p; return url($module,$params); }; $h='<nav class="mt-3"><ul class="pagination pagination-sm justify-content-center mb-0">'; $h.='<li class="page-item '.($page<=1?'disabled':'').'"><a class="page-link" href="'.e($mk($page-1)).'">قبلی</a></li>'; $start=max(1,$page-2); $end=min($pages,$page+2); for($p=$start;$p<=$end;$p++){ $h.='<li class="page-item '.($p===$page?'active':'').'"><a class="page-link" href="'.e($mk($p)).'">'.Jalali::fa($p).'</a></li>'; } $h.='<li class="page-item '.($page>=$pages?'disabled':'').'"><a class="page-link" href="'.e($mk($page+1)).'">بعدی</a></li></ul></nav>'; return $h; }
 /** Thin wrappers so the module form and its handlers stay readable. */
+
+/**
+ * Extra services performed during one session. They are edited as a small
+ * repeater: an empty row is ignored, so the form can always show spare rows.
+ */
+function session_addons_form(?int $sessionId): string {
+    $rows = [];
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['addons'])) {
+        foreach ((array)$_POST['addons'] as $row) {
+            $title = trim((string)($row['title'] ?? ''));
+            if ($title === '' && empty($row['price'])) continue;
+            $rows[] = ['title' => $title, 'duration_minutes' => (string)($row['duration_minutes'] ?? ''), 'price' => (string)($row['price'] ?? '')];
+        }
+    } elseif ($sessionId) {
+        $rows = DB::select('SELECT title, duration_minutes, price FROM session_addons WHERE session_id = ? ORDER BY id', [$sessionId]);
+    }
+    while (count($rows) < 3) $rows[] = ['title' => '', 'duration_minutes' => '', 'price' => ''];
+
+    $html = '<div class="addons-block mt-4"><h5 class="mb-1">خدمات اضافه</h5>'
+        . '<p class="form-text mt-0">اگر در این جلسه خدمت اضافه‌ای انجام شد (مثلاً سنگ داغ یا وقت اضافه)، اینجا ثبت کنید؛ مبلغش به مبلغ نهایی جلسه اضافه می‌شود و در گزارش‌های مالی می‌آید.</p>'
+        . '<div class="table-responsive"><table class="table table-sm align-middle addons-table"><thead><tr>'
+        . '<th style="min-width:220px">نوع خدمت</th><th style="width:130px">مدت (دقیقه)</th><th style="width:170px">مبلغ</th></tr></thead><tbody>';
+    foreach (array_values($rows) as $i => $row) {
+        $html .= '<tr>'
+            . '<td><input class="form-control form-control-sm" name="addons[' . $i . '][title]" value="' . e((string)$row['title']) . '" placeholder="مثلاً سنگ داغ"></td>'
+            . '<td><input type="number" min="0" max="600" class="form-control form-control-sm" name="addons[' . $i . '][duration_minutes]" value="' . e((string)$row['duration_minutes']) . '"></td>'
+            . '<td><input type="number" min="0" step="1000" class="form-control form-control-sm" name="addons[' . $i . '][price]" value="' . e((string)$row['price']) . '"></td>'
+            . '</tr>';
+    }
+    $html .= '</tbody></table></div>'
+        . '<div class="form-text">ردیف خالی نادیده گرفته می‌شود. اگر همه را پاک کنید، کل خدمات اضافهٔ این جلسه حذف می‌شود.</div></div>';
+    return $html;
+}
+
+/** Read the posted add-on rows and store them, keeping the session total right. */
+function save_session_addons(int $sessionId): void {
+    if ($sessionId <= 0 || !array_key_exists('addons', $_POST)) return;
+
+    $rows = [];
+    $total = 0.0;
+    foreach ((array)$_POST['addons'] as $row) {
+        // cleanString() returns null for an empty value, which the NOT NULL
+        // column would reject — normalise first, then skip the empty row.
+        $title = trim((string)(Security::cleanString((string)($row['title'] ?? '')) ?? ''));
+        if ($title === '') continue;
+        $minutes = max(0, min(600, (int)($row['duration_minutes'] ?? 0)));
+        $price = max(0, (float)Jalali::en((string)($row['price'] ?? '0')));
+        $rows[] = ['title' => $title, 'duration_minutes' => $minutes, 'price' => $price];
+        $total += $price;
+    }
+
+    $previous = (float)DB::value('SELECT COALESCE(addons_total, 0) FROM massage_sessions WHERE id = ?', [$sessionId]);
+    DB::exec('DELETE FROM session_addons WHERE session_id = ?', [$sessionId]);
+    foreach ($rows as $row) {
+        DB::insert('session_addons', [
+            'session_id' => $sessionId,
+            'title' => $row['title'],
+            'duration_minutes' => $row['duration_minutes'],
+            'price' => $row['price'],
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+    }
+    // final_amount always carries the add-ons, so every report that sums it
+    // keeps working. Only the difference is applied, so editing one add-on row
+    // does not double-charge the others.
+    DB::exec(
+        'UPDATE massage_sessions SET addons_total = ?, final_amount = GREATEST(0, COALESCE(final_amount,0) - ? + ?), updated_at = NOW() WHERE id = ?',
+        [$total, $previous, $total, $sessionId]
+    );
+}
+
+/** Read-only list for the session page. */
+function session_addons_block(int $sessionId): string {
+    $rows = DB::select('SELECT title, duration_minutes, price FROM session_addons WHERE session_id = ? ORDER BY id', [$sessionId]);
+    if ($rows === []) return '';
+    $html = '<div class="col-12 mt-1"><div class="card p-3"><h6 class="mb-2">خدمات اضافه</h6><table class="table table-sm mb-0"><thead><tr><th>خدمت</th><th>مدت</th><th>مبلغ</th></tr></thead><tbody>';
+    $total = 0.0;
+    foreach ($rows as $row) {
+        $total += (float)$row['price'];
+        $html .= '<tr><td>' . e((string)$row['title']) . '</td><td>' . Jalali::fa((int)$row['duration_minutes']) . ' دقیقه</td><td>' . money($row['price']) . '</td></tr>';
+    }
+    $html .= '</tbody><tfoot><tr class="fw-bold"><td colspan="2">جمع خدمات اضافه</td><td>' . money($total) . '</td></tr></tfoot></table></div></div>';
+    return $html;
+}
+
 function image_field_html(string $current): string {
     return \App\Support\ImageUpload::fieldHtml($current);
 }
@@ -783,7 +868,7 @@ function apply_upload(string $module, array &$data): array {
     return \App\Support\ImageUpload::store($_FILES['image_file'] ?? [], $data, !empty($_POST['image_remove']));
 }
 
-function module_form(string $module, ?int $id=null, array $errors=[]): string { global $modules; $def=$modules[$module]; $row=$id?DB::row('SELECT * FROM '.$def['table'].' WHERE id=?',[$id]):[]; ob_start(); if($errors) echo '<div class="alert alert-danger">'.implode('<br>',array_map('e',$errors)).'</div>'; ?><form method="post" class="card p-4"<?=isset($def['image'])?' enctype="multipart/form-data"':''?>><?=View::csrf()?><div class="row g-3"><?php foreach($def['fields'] as $n=>$f): ?><div class="col-md-6 <?=($f[1]==='textarea'||$f[1]==='services_multi')?'col-lg-12':''?>"><?=input_html($n,$f,$errors && $f[1]==='checkbox' ? (($_POST[$n]??null)==='1' ? 1 : 0) : ($row[$n] ?? null))?></div><?php endforeach;?><?php if(isset($def['image'])): ?><div class="col-12"><?=image_field_html((string)($row['image'] ?? ''))?></div><?php endif;?></div><div class="mt-4 d-flex gap-2"><button class="btn btn-primary">ذخیره</button><a class="btn btn-soft" href="<?=url($module)?>">انصراف</a></div></form><?php return (string)ob_get_clean(); }
+function module_form(string $module, ?int $id=null, array $errors=[]): string { global $modules; $def=$modules[$module]; $row=$id?DB::row('SELECT * FROM '.$def['table'].' WHERE id=?',[$id]):[]; ob_start(); if($errors) echo '<div class="alert alert-danger">'.implode('<br>',array_map('e',$errors)).'</div>'; ?><form method="post" class="card p-4"<?=isset($def['image'])?' enctype="multipart/form-data"':''?>><?=View::csrf()?><div class="row g-3"><?php foreach($def['fields'] as $n=>$f): ?><div class="col-md-6 <?=($f[1]==='textarea'||$f[1]==='services_multi')?'col-lg-12':''?>"><?=input_html($n,$f,$errors && $f[1]==='checkbox' ? (($_POST[$n]??null)==='1' ? 1 : 0) : ($row[$n] ?? null))?></div><?php endforeach;?><?php if(isset($def['image'])): ?><div class="col-12"><?=image_field_html((string)($row['image'] ?? ''))?></div><?php endif;?></div><?php if($module==='sessions') echo session_addons_form($id); ?><div class="mt-4 d-flex gap-2"><button class="btn btn-primary">ذخیره</button><a class="btn btn-soft" href="<?=url($module)?>">انصراف</a></div></form><?php return (string)ob_get_clean(); }
 /** Virtual form-only fields handled by services, not persisted as columns. */
 function virtual_fields(string $module): array {
     global $modules;
@@ -807,11 +892,11 @@ function session_commission_snapshot(array &$data, ?int $sessionId = null): ?str
         return null;
     } catch(\RuntimeException $e) { return $e->getMessage(); }
 }
-function handle_module(string $module, string $action): void { global $modules; $def=$modules[$module]; $table=$def['table']; if($action==='index') echo View::render($def['title'], render_module_list($module)); elseif($action==='create'){ can_module($module,'manage'); if($_SERVER['REQUEST_METHOD']==='POST'){ $data=normalize_post($def['fields']); $creditUsed=0.0; foreach(virtual_fields($module) as $vf){ if(array_key_exists($vf,$data)) $creditUsed=(float)$data[$vf]; unset($data[$vf]); } $errors=validate_fields($def['fields'],$data); $errors=array_merge($errors, apply_upload($module,$data)); if($module==='appointments') $errors=array_merge($errors, check_double_booking($data)); if(!$errors && in_array('credit_used',virtual_fields($module),true) && !Credit::isAvailable()) $errors[]='جدول اعتبار مشتری روی این دیتابیس نصب نشده است؛ ابتدا «php bin/console migrate» را اجرا کنید.'; if(!$errors && $module==='sessions' && ($error=session_commission_snapshot($data))!==null) $errors[]=$error; if(!$errors){ if($module==='customers') {$data['customer_code']='C'.date('ymd').random_int(100,999); $data['registration_date']=date('Y-m-d');} $data['created_by']=Auth::id(); $data['created_at']=date('Y-m-d H:i:s'); $id=DB::insert($table,$data); after_save($module,$id,$data,true); if(in_array('credit_used',virtual_fields($module),true)) Credit::applyForRecord($table,$id,$data+['credit_used'=>$creditUsed]); Audit::log($module.'.create',$table,$id); toast('رکورد با موفقیت ایجاد شد.'); redirect($module.'.show',['id'=>$id]); } echo View::render('افزودن '.$def['title'], module_form($module,null,$errors)); } else echo View::render('افزودن '.$def['title'], module_form($module)); } elseif($action==='edit'){ can_module($module,'manage'); $id=(int)($_GET['id']??0); if(!record_exists($table,$id)){ toast('رکورد مورد نظر یافت نشد یا حذف شده است.'); redirect($module); } if($_SERVER['REQUEST_METHOD']==='POST'){ $data=normalize_post($def['fields']); $creditUsed=0.0; foreach(virtual_fields($module) as $vf){ if(array_key_exists($vf,$data)) $creditUsed=(float)$data[$vf]; unset($data[$vf]); } $errors=validate_fields($def['fields'],$data); $errors=array_merge($errors, apply_upload($module,$data)); if($module==='appointments') $errors=array_merge($errors, check_double_booking($data,$id)); if(!$errors && in_array('credit_used',virtual_fields($module),true) && !Credit::isAvailable()) $errors[]='جدول اعتبار مشتری روی این دیتابیس نصب نشده است؛ ابتدا «php bin/console migrate» را اجرا کنید.'; if(!$errors && $module==='sessions' && ($error=session_commission_snapshot($data,$id))!==null) $errors[]=$error; if(!$errors){ $data['updated_at']=date('Y-m-d H:i:s'); DB::update($table,$data,'id=:id',['id'=>$id]); after_save($module,$id,$data,false); if(in_array('credit_used',virtual_fields($module),true)) Credit::applyForRecord($table,$id,$data+['credit_used'=>$creditUsed]); Audit::log($module.'.update',$table,$id); toast('رکورد بروزرسانی شد.'); redirect($module.'.show',['id'=>$id]); } echo View::render('ویرایش '.$def['title'], module_form($module,$id,$errors)); } else echo View::render('ویرایش '.$def['title'], module_form($module,$id)); } elseif($action==='delete'){ can_module($module,'manage'); $delId=(int)($_GET['id']??0); if($delId>0){ if(in_array('credit_used',virtual_fields($module),true)) Credit::reverseFor($table,$delId); DB::exec("UPDATE $table SET deleted_at=NOW() WHERE id=?",[$delId]); Audit::log($module.'.delete',$table,$delId); toast('رکورد حذف شد.'); } redirect($module); } elseif($action==='show'){ can_module($module); echo View::render($def['title'], show_record($module,(int)($_GET['id']??0))); } }
+function handle_module(string $module, string $action): void { global $modules; $def=$modules[$module]; $table=$def['table']; if($action==='index') echo View::render($def['title'], render_module_list($module)); elseif($action==='create'){ can_module($module,'manage'); if($_SERVER['REQUEST_METHOD']==='POST'){ $data=normalize_post($def['fields']); $creditUsed=0.0; foreach(virtual_fields($module) as $vf){ if(array_key_exists($vf,$data)) $creditUsed=(float)$data[$vf]; unset($data[$vf]); } $errors=validate_fields($def['fields'],$data); $errors=array_merge($errors, apply_upload($module,$data)); if($module==='appointments') $errors=array_merge($errors, check_double_booking($data)); if(!$errors && in_array('credit_used',virtual_fields($module),true) && !Credit::isAvailable()) $errors[]='جدول اعتبار مشتری روی این دیتابیس نصب نشده است؛ ابتدا «php bin/console migrate» را اجرا کنید.'; if(!$errors && $module==='sessions' && ($error=session_commission_snapshot($data))!==null) $errors[]=$error; if(!$errors){ if($module==='customers') {$data['customer_code']='C'.date('ymd').random_int(100,999); $data['registration_date']=date('Y-m-d');} $data['created_by']=Auth::id(); $data['created_at']=date('Y-m-d H:i:s'); $id=DB::insert($table,$data); save_session_addons((int)$id); after_save($module,$id,$data,true); if(in_array('credit_used',virtual_fields($module),true)) Credit::applyForRecord($table,$id,$data+['credit_used'=>$creditUsed]); Audit::log($module.'.create',$table,$id); toast('رکورد با موفقیت ایجاد شد.'); redirect($module.'.show',['id'=>$id]); } echo View::render('افزودن '.$def['title'], module_form($module,null,$errors)); } else echo View::render('افزودن '.$def['title'], module_form($module)); } elseif($action==='edit'){ can_module($module,'manage'); $id=(int)($_GET['id']??0); if(!record_exists($table,$id)){ toast('رکورد مورد نظر یافت نشد یا حذف شده است.'); redirect($module); } if($_SERVER['REQUEST_METHOD']==='POST'){ $data=normalize_post($def['fields']); $creditUsed=0.0; foreach(virtual_fields($module) as $vf){ if(array_key_exists($vf,$data)) $creditUsed=(float)$data[$vf]; unset($data[$vf]); } $errors=validate_fields($def['fields'],$data); $errors=array_merge($errors, apply_upload($module,$data)); if($module==='appointments') $errors=array_merge($errors, check_double_booking($data,$id)); if(!$errors && in_array('credit_used',virtual_fields($module),true) && !Credit::isAvailable()) $errors[]='جدول اعتبار مشتری روی این دیتابیس نصب نشده است؛ ابتدا «php bin/console migrate» را اجرا کنید.'; if(!$errors && $module==='sessions' && ($error=session_commission_snapshot($data,$id))!==null) $errors[]=$error; if(!$errors){ $data['updated_at']=date('Y-m-d H:i:s'); DB::update($table,$data,'id=:id',['id'=>$id]); save_session_addons((int)$id); after_save($module,$id,$data,false); if(in_array('credit_used',virtual_fields($module),true)) Credit::applyForRecord($table,$id,$data+['credit_used'=>$creditUsed]); Audit::log($module.'.update',$table,$id); toast('رکورد بروزرسانی شد.'); redirect($module.'.show',['id'=>$id]); } echo View::render('ویرایش '.$def['title'], module_form($module,$id,$errors)); } else echo View::render('ویرایش '.$def['title'], module_form($module,$id)); } elseif($action==='delete'){ can_module($module,'manage'); $delId=(int)($_GET['id']??0); if($delId>0){ if(in_array('credit_used',virtual_fields($module),true)) Credit::reverseFor($table,$delId); DB::exec("UPDATE $table SET deleted_at=NOW() WHERE id=?",[$delId]); Audit::log($module.'.delete',$table,$delId); toast('رکورد حذف شد.'); } redirect($module); } elseif($action==='show'){ can_module($module); echo View::render($def['title'], show_record($module,(int)($_GET['id']??0))); } }
 function record_exists(string $table, int $id): bool { return $id>0 && (bool)DB::value("SELECT id FROM `$table` WHERE id=? AND deleted_at IS NULL LIMIT 1",[$id]); }
 function check_double_booking(array $data, int $ignoreId=0): array { if(empty($data['therapist_id'])||empty($data['appointment_date'])||empty($data['start_time'])||empty($data['end_time'])) return []; $row=DB::row("SELECT id FROM appointments WHERE therapist_id=? AND appointment_date=? AND status NOT IN ('cancelled','no_show') AND id<>? AND (start_time < ? AND end_time > ?) LIMIT 1",[$data['therapist_id'],$data['appointment_date'],$ignoreId,$data['end_time'],$data['start_time']]); return $row?['این درمانگر در بازه زمانی انتخاب‌شده نوبت دیگری دارد.']:[]; }
 function after_save(string $module, int $id, array $data, bool $new): void { if($module==='sessions' && (($data['status']??'completed')==='completed')){ FollowUpService::createForSession($id); DB::insert('customer_timeline',['customer_id'=>$data['customer_id'],'type'=>'session','title'=>'ثبت جلسه ماساژ','body'=>'مبلغ: '.($data['final_amount']??0),'entity'=>'massage_sessions','entity_id'=>$id,'created_at'=>date('Y-m-d H:i:s')]); } if($module==='customers' && $new) DB::insert('customer_timeline',['customer_id'=>$id,'type'=>'registration','title'=>'ثبت‌نام مشتری','body'=>'پرونده مشتری ایجاد شد','created_at'=>date('Y-m-d H:i:s')]); }
-function show_record(string $module, int $id): string { global $modules; $def=$modules[$module]; $row=$id>0?DB::row('SELECT * FROM '.$def['table'].' WHERE id=? AND deleted_at IS NULL',[$id]):null; if(!$row) return '<div class="alert alert-warning">رکورد مورد نظر یافت نشد یا حذف شده است.</div>'; ob_start(); ?><div class="card p-4"><div class="d-flex justify-content-between align-items-center"><h3 class="m-0"><?=e($def['title'])?> #<?=Jalali::fa($id)?></h3><div class="d-flex gap-2"><a class="btn btn-soft" href="<?=url($module)?>">بازگشت به لیست</a><?php if(Auth::can($def['perm'].'.manage')): ?><a class="btn btn-outline-primary" href="<?=url($module.'.edit',['id'=>$id])?>">ویرایش</a><?php endif;?></div></div><div class="row g-3 mt-2"><?php foreach($def['fields'] as $n=>$f): ?><div class="col-md-6"><div class="meta"><span><?=e($f[0])?></span><b><?=display_value($n,$f,$row[$n]??'')?></b></div></div><?php endforeach;?></div></div><?php if($module==='customers') echo customer_profile_extra($id); return (string)ob_get_clean(); }
+function show_record(string $module, int $id): string { global $modules; $def=$modules[$module]; $row=$id>0?DB::row('SELECT * FROM '.$def['table'].' WHERE id=? AND deleted_at IS NULL',[$id]):null; if(!$row) return '<div class="alert alert-warning">رکورد مورد نظر یافت نشد یا حذف شده است.</div>'; ob_start(); ?><div class="card p-4"><div class="d-flex justify-content-between align-items-center"><h3 class="m-0"><?=e($def['title'])?> #<?=Jalali::fa($id)?></h3><div class="d-flex gap-2"><a class="btn btn-soft" href="<?=url($module)?>">بازگشت به لیست</a><?php if(Auth::can($def['perm'].'.manage')): ?><a class="btn btn-outline-primary" href="<?=url($module.'.edit',['id'=>$id])?>">ویرایش</a><?php endif;?></div></div><div class="row g-3 mt-2"><?php foreach($def['fields'] as $n=>$f): ?><div class="col-md-6"><div class="meta"><span><?=e($f[0])?></span><b><?=display_value($n,$f,$row[$n]??'')?></b></div></div><?php endforeach;?></div><?php if($module==='sessions') echo session_addons_block($id); ?></div><?php if($module==='customers') echo customer_profile_extra($id); return (string)ob_get_clean(); }
 function customer_profile_extra(int $id): string {
     $metrics = DB::row("SELECT COUNT(*) visits, MIN(massage_date) first_visit, MAX(massage_date) last_visit, COALESCE(SUM(final_amount),0) total, AVG(final_amount) avg_spend, AVG(satisfaction_score) avg_score FROM massage_sessions WHERE customer_id=? AND status='completed'", [$id]);
     $timeline = DB::select('SELECT * FROM customer_timeline WHERE customer_id=? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 50', [$id]);

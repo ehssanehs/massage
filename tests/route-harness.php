@@ -23,6 +23,8 @@ namespace App\Core {
             self::record($sql, $params);
             // Public-site catalog list (admin module); fixtures keep it off MySQL.
             if (str_contains($sql, 'FROM massage_types')) return self::$fixtures['massage_types'] ?? [];
+            // Session add-ons: empty unless a test asks for rows.
+            if (str_contains($sql, 'FROM session_addons')) return self::$fixtures['session_addons'] ?? [];
             // Follow-up matrix: rows/columns are explicit fixtures because the
             // pivot depends on per-customer follow-up counts, which a single
             // generic fixture row cannot express.

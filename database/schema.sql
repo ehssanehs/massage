@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS massage_sessions (
   referral_source VARCHAR(190) NULL,
   price DECIMAL(15,2) NOT NULL DEFAULT 0,
   discount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  addons_total DECIMAL(15,2) NOT NULL DEFAULT 0,
   final_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
   arab_commission_percent DECIMAL(5,2) NULL,
   payment_method VARCHAR(40) NULL,
@@ -392,4 +393,20 @@ CREATE TABLE IF NOT EXISTS massage_types (
   deleted_at DATETIME NULL,
   UNIQUE KEY uq_massage_type_slug (slug),
   INDEX idx_massage_type_order (status, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------------------------------------------------------------------------
+-- خدمات اضافهٔ یک جلسه (سنگ داغ، وقت اضافه، ماسک و ...). مبلغشان در
+-- massage_sessions.addons_total و در final_amount جمع می‌شود.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS session_addons (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  session_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(190) NOT NULL,
+  duration_minutes INT NOT NULL DEFAULT 0,
+  price DECIMAL(15,2) NOT NULL DEFAULT 0,
+  created_at DATETIME NULL,
+  updated_at DATETIME NULL,
+  INDEX idx_addon_session (session_id),
+  CONSTRAINT fk_addon_session FOREIGN KEY (session_id) REFERENCES massage_sessions(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
