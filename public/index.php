@@ -1531,9 +1531,36 @@ if($route==='retention'){ Auth::requireCan('customers.view'); $rows=RetentionSer
 if ($route === 'finance' || $route === 'reports') {
     Auth::requireCan(($route === 'finance' ? 'finance' : 'reports') . '.view');
     $range = new DateRange($_GET);
+    // The filter itself must render even when the range is rejected.
+    $paymentMethods = PaymentMethods::all();
     if ($range->isValid()) {
         $rev = DB::row("SELECT COUNT(*) sessions, COALESCE(SUM(final_amount),0) revenue, COALESCE(SUM(discount),0) discounts FROM massage_sessions WHERE status='completed' AND massage_date BETWEEN ? AND ?", [$range->from, $range->to]);
         $exp = DB::value('SELECT COALESCE(SUM(amount),0) FROM expenses WHERE expense_date BETWEEN ? AND ? AND deleted_at IS NULL', [$range->from, $range->to]);
+
+        // Money received per payment method in the same range. "received" is
+        // what is actually paid; "open" is the rest (unpaid or partly paid), so
+        // the two never add up to a number nobody can explain.
+        $methodFilter = trim((string)($_GET['method'] ?? ''));
+        $payWhere = "status='completed' AND massage_date BETWEEN ? AND ?";
+        $payParams = [$range->from, $range->to];
+        if ($methodFilter !== '') { $payWhere .= ' AND payment_method = ?'; $payParams[] = $methodFilter; }
+        $payRows = DB::select(
+            "SELECT payment_method,
+                    COUNT(*) sessions,
+                    COALESCE(SUM(CASE WHEN payment_status='paid' THEN final_amount ELSE 0 END),0) received,
+                    COALESCE(SUM(CASE WHEN payment_status<>'paid' THEN final_amount ELSE 0 END),0) open_amount,
+                    COALESCE(SUM(final_amount),0) total
+             FROM massage_sessions WHERE $payWhere
+             GROUP BY payment_method ORDER BY received DESC",
+            $payParams
+        );
+        $payTotal = ['sessions' => 0, 'received' => 0.0, 'open_amount' => 0.0, 'total' => 0.0];
+        foreach ($payRows as $row) {
+            $payTotal['sessions'] += (int)($row['sessions'] ?? 0);
+            $payTotal['received'] += (float)($row['received'] ?? 0);
+            $payTotal['open_amount'] += (float)($row['open_amount'] ?? 0);
+            $payTotal['total'] += (float)($row['total'] ?? 0);
+        }
     }
     ob_start(); ?>
     <form class="card p-3 mb-3">
@@ -1542,8 +1569,16 @@ if ($route === 'finance' || $route === 'reports') {
         <input type="hidden" name="r" value="<?=e($route)?>">
         <div class="col-md-3"><label class="form-label" for="f_from">از تاریخ (شمسی)</label><?=View::dateInput('from', $range->values['from'], true)?></div>
         <div class="col-md-3"><label class="form-label" for="f_to">تا تاریخ (شمسی)</label><?=View::dateInput('to', $range->values['to'], true)?></div>
+        <div class="col-md-3"><label class="form-label" for="f_method">روش پرداخت</label>
+          <select id="f_method" name="method" class="form-select">
+            <option value="">همهٔ روش‌ها</option>
+            <?php foreach ($paymentMethods as $pm): $code = (string)$pm['code']; ?>
+              <option value="<?=e($code)?>"<?=((string)($_GET['method'] ?? '') === $code) ? ' selected' : ''?>><?=e((string)$pm['label'])?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
         <div class="col-md-3 d-flex gap-2"><button class="btn btn-primary"><i class="bi bi-bar-chart"></i> گزارش</button>
-          <?php if ($range->isValid()): ?><a class="btn btn-soft" href="<?=e(url('export.csv', $range->values))?>"><i class="bi bi-download"></i> خروجی CSV</a><?php endif; ?>
+          <?php if ($range->isValid()): ?><a class="btn btn-soft" href="<?=e(url('export.csv', array_filter(array_merge($range->values, ['method' => $_GET['method'] ?? '']), fn($v) => $v !== '' && $v !== null)))?>"><i class="bi bi-download"></i> خروجی CSV</a><?php endif; ?>
         </div>
       </div>
     </form>
@@ -1555,6 +1590,37 @@ if ($route === 'finance' || $route === 'reports') {
       <div class="col-md-3"><div class="stat"><span>تعداد جلسات</span><b><?=Jalali::fa($rev['sessions'])?></b></div></div>
     </div>
     <div class="card p-4 mt-3"><h4>درآمد بر اساس درمانگر/خدمت/منبع معرفی</h4><p>این بخش آماده چاپ و خروجی‌گیری است و داده‌ها از رکوردهای واقعی محاسبه می‌شود.</p></div>
+    <div class="card p-4 mt-3">
+      <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+        <h4 class="m-0">دریافتی بر اساس روش پرداخت</h4>
+        <span class="text-muted small">بازهٔ <?=e(Jalali::toJalali($range->from))?> تا <?=e(Jalali::toJalali($range->to))?></span>
+      </div>
+      <?php if (!$payRows): ?>
+        <p class="empty">در این بازه جلسه‌ای با این شرایط ثبت نشده است.</p>
+      <?php else: ?>
+      <div class="table-responsive"><table class="table align-middle">
+        <thead><tr><th>روش پرداخت</th><th>تعداد جلسه</th><th>دریافت‌شده</th><th>باقی‌مانده (پرداخت‌نشده)</th><th>جمع کل</th></tr></thead>
+        <tbody>
+        <?php foreach ($payRows as $row): $code = (string)($row['payment_method'] ?? ''); ?>
+          <tr>
+            <td><?=e($code === '' ? 'نامشخص' : (PaymentMethods::label($code) ?? $code))?></td>
+            <td><?=Jalali::fa((int)($row['sessions'] ?? 0))?></td>
+            <td><strong><?=money($row['received'] ?? 0)?></strong></td>
+            <td class="text-muted"><?=money($row['open_amount'] ?? 0)?></td>
+            <td><?=money($row['total'] ?? 0)?></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+        <tfoot><tr class="fw-bold">
+          <td>جمع</td>
+          <td><?=Jalali::fa($payTotal['sessions'])?></td>
+          <td><?=money($payTotal['received'])?></td>
+          <td><?=money($payTotal['open_amount'])?></td>
+          <td><?=money($payTotal['total'])?></td>
+        </tr></tfoot>
+      </table></div>
+      <?php endif; ?>
+    </div>
     <?php endif;
     echo View::render($route === 'finance' ? 'مالی' : 'گزارش‌ها', ob_get_clean());
     exit;
@@ -1567,12 +1633,16 @@ if ($route === 'export.csv') {
         echo View::render('بازه تاریخ نامعتبر', '<div class="alert alert-danger">' . implode('<br>', array_map('e', $range->errors)) . '</div><a class="btn btn-soft" href="' . e(url('reports', $range->values)) . '">اصلاح بازه تاریخ</a>');
         exit;
     }
-    $rows = DB::select("SELECT ms.massage_date, CONCAT(c.first_name,' ',c.last_name) c, s.name s, t.name t, ms.final_amount FROM massage_sessions ms LEFT JOIN customers c ON c.id=ms.customer_id LEFT JOIN services s ON s.id=ms.service_id LEFT JOIN therapists t ON t.id=ms.therapist_id WHERE ms.massage_date BETWEEN ? AND ?", [$range->from, $range->to]);
+    $csvMethod = trim((string)($_GET['method'] ?? ''));
+    $csvWhere = 'ms.massage_date BETWEEN ? AND ?';
+    $csvParams = [$range->from, $range->to];
+    if ($csvMethod !== '') { $csvWhere .= ' AND ms.payment_method = ?'; $csvParams[] = $csvMethod; }
+    $rows = DB::select("SELECT ms.massage_date, CONCAT(c.first_name,' ',c.last_name) c, s.name s, t.name t, ms.final_amount, ms.payment_method FROM massage_sessions ms LEFT JOIN customers c ON c.id=ms.customer_id LEFT JOIN services s ON s.id=ms.service_id LEFT JOIN therapists t ON t.id=ms.therapist_id WHERE $csvWhere ORDER BY ms.massage_date, ms.id", $csvParams);
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename=report.csv');
     $output = fopen('php://output', 'w');
     fwrite($output, "\xEF\xBB\xBF"); // UTF-8 BOM for Persian dates/names in Excel.
-    fputcsv($output, ['date', 'customer', 'service', 'therapist', 'amount'], ',', '"', '');
+    fputcsv($output, ['date', 'customer', 'service', 'therapist', 'amount', 'payment_method'], ',', '"', '');
     foreach ($rows as $r) {
         $r['massage_date'] = Jalali::toJalali($r['massage_date']);
         fputcsv($output, array_values($r), ',', '"', '');

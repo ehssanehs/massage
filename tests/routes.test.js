@@ -138,7 +138,7 @@ test('bad filters display actionable errors instead of running misleading calcul
 test('CSV accepts Jalali/legacy filter links and exports Jalali dates with intact CSV quoting', () => {
     for (const from of ['۱۴۰۵/۰۱/۰۱', '1405-01-01', '2026-03-21']) {
         const result = route({ r: 'export.csv', from, to: '۱۴۰۵/۰۱/۰۲' });
-        assert.match(result.body, /^\uFEFFdate,customer,service,therapist,amount\n/);
+        assert.match(result.body, /^\uFEFFdate,customer,service,therapist,amount,payment_method\n/);
         assert.match(result.body, /۱۴۰۵\/۰۱\/۰۱,"مشتری, ""آزمایشی"""/);
         assert.doesNotMatch(result.body, /2026-03-21/);
         assert.deepEqual(result.queries.find(q => q.sql.includes('BETWEEN ? AND ?')).params, ['2026-03-21', '2026-03-22']);
