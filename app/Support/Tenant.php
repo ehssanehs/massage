@@ -44,6 +44,21 @@ final class Tenant {
         return true;
     }
 
+    /**
+     * Run a callback inside one section's database, then put the previous
+     * context back. Public routes (a guest booking, for instance) have no
+     * section selected, but their side effects — an SMS, a log row — still
+     * belong to the section that took the booking.
+     */
+    public static function runAs(string $tenant, callable $fn): mixed {
+        if (!isset(self::TENANTS[$tenant])) return $fn();
+        $previous = self::$cliTenant;
+        self::$cliTenant = $tenant;
+        self::reset();
+        try { return $fn(); }
+        finally { self::$cliTenant = $previous; self::reset(); }
+    }
+
     public static function current(): ?string {
         if (self::$cliTenant !== null) return self::$cliTenant;
         $tenant = $_SESSION['tenant'] ?? null;

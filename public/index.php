@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../app/bootstrap.php';
 
-use App\Core\Auth; use App\Core\DB; use App\Core\Security; use App\Support\View; use App\Support\Tenant; use App\Support\Jalali; use App\Support\DateRange; use App\Support\ClockTime; use App\Support\SearchQuery; use App\Support\BirthMonth; use App\Support\SiteContent; use App\Services\Audit; use App\Services\FollowUpService; use App\Services\SalaryService; use App\Services\ArabCommission; use App\Services\RetentionService; use App\Services\BackupService; use App\Services\PaymentMethods; use App\Services\Credit;
+use App\Core\Auth; use App\Core\DB; use App\Core\Security; use App\Support\View; use App\Support\Tenant; use App\Support\Jalali; use App\Support\DateRange; use App\Support\ClockTime; use App\Support\SearchQuery; use App\Support\BirthMonth; use App\Support\SiteContent; use App\Services\Audit; use App\Services\FollowUpService; use App\Services\SalaryService; use App\Services\ArabCommission; use App\Services\RetentionService; use App\Services\BackupService; use App\Services\PaymentMethods; use App\Services\Credit; use App\Services\Sms;
 
 Tenant::selectFromRequest();
 if (!isset($_GET['r']) && ($pathRoute = Tenant::routeFromRequest()) !== null) $_GET['r'] = $pathRoute;
@@ -1039,6 +1039,21 @@ if (in_array($route, ['home', 'massage-types', 'massage-type', 'education', 'boo
         $result = null;
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$needsChoice) {
             $result = \App\Services\Booking::create($bookingSection, $_POST);
+            if (($result['ok'] ?? false) === true) {
+                // A broken SMS panel must never lose the booking.
+                try {
+                    // The guest has no section selected; run the SMS inside the
+                    // booking's own database/section context.
+                    Tenant::runAs($bookingSection, fn() => Sms::notifyAppointment([
+                        'mobile' => (string)($_POST['mobile'] ?? ''),
+                        'name' => (string)($_POST['name'] ?? ''),
+                        'service' => (string)($result['appointment']['service'] ?? ''),
+                        'date' => (string)($result['appointment']['date'] ?? ''),
+                        'time' => (string)($result['appointment']['time'] ?? ''),
+                        'ref' => (string)($result['ref'] ?? ''),
+                    ], 'booking'));
+                } catch (\Throwable $e) { /* silent: the booking already exists */ }
+            }
         }
         echo \App\Support\PublicSite::booking($bookingSection, $params, $result, $needsChoice);
         exit;
@@ -1151,6 +1166,96 @@ if($route==='lookup'){
     exit;
 }
 
+if($route==='sms'){
+    // Manual sending. The API key never reaches the browser: the page only
+    // shows what was sent and the panel settings live in Settings.
+    Auth::requireCan('campaigns.view');
+    $sendResult = null;
+    if($_SERVER['REQUEST_METHOD']==='POST'){
+        Auth::requireCan('campaigns.manage');
+        $raw = (string)($_POST['recipients'] ?? '');
+        $message = trim((string)($_POST['message'] ?? ''));
+        $phones = [];
+        foreach(preg_split('/[\s,;]+/u', $raw) ?: [] as $token){
+            $token = trim($token);
+            if($token === '') continue;
+            $phone = Sms::normalize($token);
+            if($phone === null){ $phones['invalid'][] = $token; continue; }
+            $phones['valid'][$phone] = true;
+        }
+        $valid = array_keys($phones['valid'] ?? []);
+        $invalid = $phones['invalid'] ?? [];
+        $sent = 0; $failed = [];
+        if($message === ''){
+            $sendResult = ['error'=>'متن پیام خالی است.'];
+        } elseif(!$valid){
+            $sendResult = ['error'=>'هیچ شمارهٔ معتبری وارد نشده است.'];
+        } elseif(count($valid) > 50){
+            $sendResult = ['error'=>'در هر ارسال حداکثر ۵۰ شماره مجاز است.'];
+        } else {
+            foreach($valid as $phone){
+                $out = Sms::send($phone, $message, 'manual');
+                if($out['ok']) $sent++; else $failed[$phone] = $out['error'];
+            }
+            $sendResult = ['sent'=>$sent,'failed'=>$failed,'invalid'=>$invalid];
+            Audit::log('sms.manual','sms_log',0,['sent'=>$sent,'failed'=>count($failed)]);
+        }
+    }
+    $logs = Sms::recent(100);
+    ob_start(); ?>
+    <div class="row g-3">
+      <div class="col-lg-5">
+        <div class="card p-4">
+          <h4 class="mb-1"><i class="bi bi-chat-dots"></i> ارسال پیامک</h4>
+          <p class="text-muted small">شماره‌ها را با کاما یا خط جدید جدا کنید (حداکثر ۵۰ شماره در هر ارسال).</p>
+          <?php if(!Sms::configured()): ?>
+            <div class="alert alert-warning">پنل پیامک تنظیم نشده است. کلید API و خط فرستنده را در <a href="<?=e(url('settings'))?>">تنظیمات</a> وارد کنید.</div>
+          <?php endif; ?>
+          <?php if(!empty($sendResult['error'])): ?><div class="alert alert-danger"><?=e($sendResult['error'])?></div><?php endif; ?>
+          <?php if($sendResult !== null && !isset($sendResult['error'])): ?>
+            <div class="alert alert-success"><?=Jalali::fa((int)$sendResult['sent'])?> پیامک ارسال شد<?php if($sendResult['failed']): ?>، <?=Jalali::fa(count($sendResult['failed']))?> ناموفق<?php endif; ?><?php if($sendResult['invalid']): ?>، <?=Jalali::fa(count($sendResult['invalid']))?> شماره نامعتبر<?php endif; ?>.</div>
+            <?php if($sendResult['failed']): ?>
+              <ul class="small text-danger"><?php foreach($sendResult['failed'] as $phone=>$err): ?><li><span dir="ltr"><?=e($phone)?></span> — <?=e($err)?></li><?php endforeach; ?></ul>
+            <?php endif; ?>
+          <?php endif; ?>
+          <form method="post">
+            <?=View::csrf()?>
+            <label class="form-label" for="sms_recipients">شمارهٔ گیرندگان</label>
+            <textarea id="sms_recipients" name="recipients" rows="3" dir="ltr" class="form-control mb-3" placeholder="09121234567, 09129876543"><?=e((string)($_POST['recipients'] ?? ''))?></textarea>
+            <label class="form-label" for="sms_message">متن پیام</label>
+            <textarea id="sms_message" name="message" rows="4" maxlength="480" class="form-control mb-2"><?=e((string)($_POST['message'] ?? ''))?></textarea>
+            <div class="form-text mb-3">هر پیامک فارسی حدود ۷۰ کاراکتر است؛ متن بلندتر چند پیامک حساب می‌شود.</div>
+            <button class="btn btn-primary" <?=Sms::configured() ? '' : 'disabled'?>><i class="bi bi-send"></i> ارسال</button>
+          </form>
+        </div>
+      </div>
+      <div class="col-lg-7">
+        <div class="card p-4">
+          <h4 class="mb-3">آخرین پیامک‌ها</h4>
+          <?php if(!$logs): ?>
+            <p class="empty">هنوز پیامکی ارسال نشده است.</p>
+          <?php else: ?>
+          <div class="table-responsive"><table class="table table-sm align-middle">
+            <thead><tr><th>زمان</th><th>شماره</th><th>متن</th><th>نوع</th><th>وضعیت</th></tr></thead>
+            <tbody>
+            <?php foreach($logs as $log): ?>
+              <tr>
+                <td class="text-nowrap"><?=e(Jalali::dateTime((string)$log['created_at'], true))?></td>
+                <td dir="ltr"><?=e((string)$log['phone'])?></td>
+                <td class="small"><?=e(mb_strimwidth((string)$log['body'], 0, 70, '…'))?></td>
+                <td class="small text-muted"><?=e((string)($log['trigger_name'] ?? ''))?></td>
+                <td><?php if($log['status'] === 'sent'): ?><span class="badge text-bg-success">ارسال شد</span><?php else: ?><span class="badge text-bg-danger" title="<?=e((string)$log['error'])?>">ناموفق</span><?php endif; ?></td>
+              </tr>
+            <?php endforeach; ?>
+            </tbody>
+          </table></div>
+          <?php endif; ?>
+        </div>
+      </div>
+    </div>
+    <?php echo View::render('پیامک', ob_get_clean()); exit;
+}
+
 if($route==='online'){
     // Guest bookings arrive as pending appointments; staff confirm or cancel them.
     Auth::requireCan('appointments.view');
@@ -1162,6 +1267,25 @@ if($route==='online'){
         if($id > 0 && $status !== null){
             DB::exec("UPDATE appointments SET status=?, updated_at=NOW() WHERE id=? AND source='online' AND deleted_at IS NULL", [$status, $id]);
             Audit::log('appointment.' . ($action === 'confirm' ? 'confirm' : 'cancel'), 'appointments', $id, ['source'=>'online']);
+            if ($action === 'confirm') {
+                try {
+                    $confirmed = DB::row(
+                        "SELECT a.start_time, a.appointment_date, a.customer_id, c.mobile, c.first_name, c.last_name, s.name service
+                         FROM appointments a JOIN customers c ON c.id = a.customer_id JOIN services s ON s.id = a.service_id
+                         WHERE a.id = ?", [$id]
+                    );
+                    if ($confirmed) {
+                        Sms::notifyAppointment([
+                            'mobile' => (string)$confirmed['mobile'],
+                            'name' => trim($confirmed['first_name'] . ' ' . $confirmed['last_name']),
+                            'service' => (string)$confirmed['service'],
+                            'date' => (string)$confirmed['appointment_date'],
+                            'time' => substr((string)$confirmed['start_time'], 0, 5),
+                            'customer_id' => (int)$confirmed['customer_id'],
+                        ], 'confirm');
+                    }
+                } catch (\Throwable $e) { /* the confirmation itself stands */ }
+            }
             toast($action === 'confirm' ? 'نوبت تأیید شد.' : 'نوبت لغو شد.');
         }
         redirect('online');
@@ -1908,6 +2032,65 @@ if($route==='settings'){
         <div class="row g-3">
             <?php foreach($keys as $k=>$l): ?><div class="col-md-6"><label class="form-label"><?=$l?></label><input name="settings[<?=$k?>]" value="<?=e(View::setting($k,''))?>" class="form-control"></div><?php endforeach;?>
         </div>
+        <hr class="my-3">
+        <h4 class="mb-3"><i class="bi bi-chat-dots"></i> پنل پیامک</h4>
+        <div class="row g-3">
+          <div class="col-md-4">
+            <label class="form-label" for="sms_provider">سرویس‌دهنده</label>
+            <select id="sms_provider" name="settings[sms_provider]" class="form-select">
+              <?php foreach (Sms::providers() as $code => $label): ?>
+                <option value="<?=e($code)?>"<?=Sms::provider() === $code ? ' selected' : ''?>><?=e($label)?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="sms_api_key">کلید API</label>
+            <input id="sms_api_key" name="settings[sms_api_key]" type="password" dir="ltr" autocomplete="off"
+                   class="form-control" value="<?=e(Sms::setting('sms_api_key'))?>">
+            <div class="form-text">کاوه‌نگار: API Key — ملی‌پیامک: <code dir="ltr">username:password</code></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="sms_sender">شمارهٔ خط فرستنده</label>
+            <input id="sms_sender" name="settings[sms_sender]" class="form-control" dir="ltr"
+                   value="<?=e(Sms::setting('sms_sender'))?>" placeholder="10004346">
+          </div>
+          <div class="col-md-6">
+            <div class="form-check form-switch">
+              <input type="hidden" name="settings[sms_enabled]" value="0">
+              <input class="form-check-input" type="checkbox" id="sms_enabled" name="settings[sms_enabled]" value="1"<?=Sms::enabled() ? ' checked' : ''?>>
+              <label class="form-check-label" for="sms_enabled">ارسال پیامک فعال باشد</label>
+            </div>
+            <div class="form-check form-switch">
+              <input type="hidden" name="settings[sms_on_booking]" value="0">
+              <input class="form-check-input" type="checkbox" id="sms_on_booking" name="settings[sms_on_booking]" value="1"<?=Sms::setting('sms_on_booking') === '1' ? ' checked' : ''?>>
+              <label class="form-check-label" for="sms_on_booking">هنگام ثبت نوبت آنلاین پیامک بفرست</label>
+            </div>
+            <div class="form-check form-switch">
+              <input type="hidden" name="settings[sms_on_confirm]" value="0">
+              <input class="form-check-input" type="checkbox" id="sms_on_confirm" name="settings[sms_on_confirm]" value="1"<?=Sms::setting('sms_on_confirm') === '1' ? ' checked' : ''?>>
+              <label class="form-check-label" for="sms_on_confirm">هنگام تأیید نوبت پیامک بفرست</label>
+            </div>
+            <div class="form-check form-switch">
+              <input type="hidden" name="settings[sms_on_reminder]" value="0">
+              <input class="form-check-input" type="checkbox" id="sms_on_reminder" name="settings[sms_on_reminder]" value="1"<?=Sms::setting('sms_on_reminder') === '1' ? ' checked' : ''?>>
+              <label class="form-check-label" for="sms_on_reminder">یادآوری پیامکی نوبت فردا (در اجرای زمان‌بندی‌شده)</label>
+            </div>
+          </div>
+          <div class="col-md-6">
+            <p class="text-muted small mb-2">جای‌نگهدارها: <code>{name}</code> <code>{service}</code> <code>{date}</code> <code>{time}</code> <code>{ref}</code> <code>{center}</code></p>
+          </div>
+          <?php foreach (['booking' => 'متن پیامک ثبت نوبت', 'confirm' => 'متن پیامک تأیید نوبت', 'reminder' => 'متن یادآوری نوبت'] as $tpl => $tplLabel): ?>
+          <div class="col-md-4">
+            <label class="form-label" for="sms_tpl_<?=e($tpl)?>"><?=e($tplLabel)?></label>
+            <textarea id="sms_tpl_<?=e($tpl)?>" name="settings[sms_tpl_<?=e($tpl)?>]" rows="3" class="form-control"><?=e(Sms::template($tpl))?></textarea>
+          </div>
+          <?php endforeach; ?>
+          <div class="col-12">
+            <a class="btn btn-soft" href="<?=e(url('sms'))?>"><i class="bi bi-send"></i> ارسال دستی پیامک</a>
+            <span class="text-muted small ms-2"><?=Sms::configured() ? 'پنل پیامک آمادهٔ ارسال است.' : 'تا وقتی کلید و خط ذخیره نشود، هیچ پیامکی ارسال نمی‌شود.'?></span>
+          </div>
+        </div>
+
         <hr class="my-3">
         <h4 class="mb-3">درصد مشتری عرب</h4>
         <div class="col-md-6"><label class="form-label" for="arab-commission-percent">درصد پورسانت درمانگر برای مشتری عرب (٪)</label><input id="arab-commission-percent" type="text" inputmode="decimal" name="settings[arab_customer_commission_percent]" value="<?=e(is_scalar($rawPercent??null)?(string)$rawPercent:View::setting(ArabCommission::SETTING,'0'))?>" class="form-control" dir="ltr" required><div class="form-text">درصد مبلغ نهایی جلسه؛ جایگزین پورسانت معمولی همان جلسه، بدون تغییر حقوق پایه. نرخ هر جلسه هنگام ثبت ذخیره می‌شود.</div></div>
